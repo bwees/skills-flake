@@ -1,5 +1,5 @@
 {
-  description = "Declarative agent skills for nix-darwin";
+  description = "Declarative coding agent config for nix-darwin";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 

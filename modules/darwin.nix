@@ -5,93 +5,127 @@
   ...
 }:
 let
-  skillsLib = import ../lib { inherit lib; };
+  agentsLib = import ../lib { inherit lib; };
 
-  cfg = config.programs.agent-skills;
+  cfg = config.programs.agents;
   user = config.system.primaryUser;
-  home = config.users.users.${user}.home;
 
-  discovered = skillsLib.discoverSources cfg.inputs;
-  selected = skillsLib.select { inherit (discovered) catalog; };
-  materialized = skillsLib.materialize selected;
+  location = lib.types.path;
+  locationDescription = "A path in the Nix store (a path inside a flake or a flake input) is linked from the store. Any other absolute path is linked live, so edits apply without a rebuild.";
 
-  linkPath = target: if lib.hasPrefix "/" target then target else "${home}/${target}";
+  enabledProviders = lib.filterAttrs (_: provider: provider.enable) cfg.providers;
 
-  links = lib.mapAttrs' (
-    target: source: lib.nameValuePair (linkPath target) source
-  ) (skillsLib.mkLinks { selected = materialized; targets = cfg.targets; });
+  storeInputs = lib.filterAttrs (_: input: agentsLib.isStorePath input.path) cfg.skills.inputs;
+  liveInputs = lib.filterAttrs (_: input: !(agentsLib.isStorePath input.path)) cfg.skills.inputs;
 
-  manifest = pkgs.writeText "agent-skills-links" (
-    lib.concatStrings (lib.mapAttrsToList (target: source: "${target}\t${source}\n") links)
+  storeSkills = agentsLib.select { inherit ((agentsLib.discoverSources storeInputs)) catalog; };
+
+  linkConfig = pkgs.writeText "agents-links.json" (
+    builtins.toJSON {
+      skillTargets = lib.unique (lib.mapAttrsToList (_: provider: provider.skillsTarget) enabledProviders);
+
+      instructions = lib.mapAttrsToList (_: provider: {
+        target = provider.instructionsTarget;
+        source = toString provider.instructions;
+      }) (lib.filterAttrs (_: provider: provider.instructions != null) enabledProviders);
+
+      storeSkills = lib.mapAttrsToList (id: entry: {
+        inherit id;
+        inherit (entry) input path;
+      }) storeSkills;
+
+      liveInputs = lib.mapAttrsToList (name: input: {
+        inherit name;
+        inherit (input) flatten maxDepth allow exclude;
+        root = agentsLib.inputRoot input;
+      }) liveInputs;
+    }
   );
 
-  linkScript = pkgs.writeShellScript "link-agent-skills" ''
-    set -euo pipefail
+  linkScript = pkgs.writeShellApplication {
+    name = "link-agents";
+    runtimeInputs = with pkgs; [
+      coreutils
+      findutils
+      gawk
+      gnused
+      jq
+    ];
+    text = builtins.readFile ../scripts/link-agents.sh;
+  };
 
-    state="$HOME/.local/state/agent-skills/links"
-    mkdir -p "$(dirname "$state")"
-
-    if [ -f "$state" ]; then
-      while IFS=$'\t' read -r target source; do
-        still_linked=$(awk -F'\t' -v t="$target" '$1 == t' ${manifest})
-        if [ -z "$still_linked" ] && [ "$(readlink "$target" || true)" = "$source" ]; then
-          echo "removing stale skill link $target"
-          rm -f "$target"
-        fi
-      done < "$state"
-    fi
-
-    while IFS=$'\t' read -r target source; do
-      mkdir -p "$(dirname "$target")"
-      if [ -e "$target" ] && [ ! -L "$target" ]; then
-        echo "removing conflicting $target"
-        rm -rf "$target"
-      fi
-      ln -sfn "$source" "$target"
-    done < ${manifest}
-
-    install -m 644 ${manifest} "$state"
-  '';
+  mkProvider =
+    name:
+    { instructionsTarget, skillsTarget }:
+    lib.mkOption {
+      default = { };
+      description = "${name} settings.";
+      type = lib.types.submodule {
+        options = {
+          enable = lib.mkEnableOption name;
+          instructions = lib.mkOption {
+            type = lib.types.nullOr location;
+            default = cfg.instructions;
+            defaultText = lib.literalExpression "config.programs.agents.instructions";
+            description = "Instructions file for ${name}. ${locationDescription}";
+          };
+          instructionsTarget = lib.mkOption {
+            type = lib.types.str;
+            default = instructionsTarget;
+            description = "Where ${name} reads its global instructions, relative to the user's home unless absolute.";
+          };
+          skillsTarget = lib.mkOption {
+            type = lib.types.str;
+            default = skillsTarget;
+            description = "Directory ${name} reads skills from, relative to the user's home unless absolute.";
+          };
+        };
+      };
+    };
 in
 {
-  options.programs.agent-skills = {
-    enable = lib.mkEnableOption "declarative agent skills";
+  options.programs.agents = {
+    enable = lib.mkEnableOption "declarative coding agent configuration";
 
-    inputs = lib.mkOption {
+    providers = {
+      claude = mkProvider "Claude Code" {
+        instructionsTarget = ".claude/CLAUDE.md";
+        skillsTarget = ".claude/skills";
+      };
+      codex = mkProvider "Codex" {
+        instructionsTarget = ".codex/AGENTS.md";
+        skillsTarget = ".agents/skills";
+      };
+      opencode = mkProvider "OpenCode" {
+        instructionsTarget = ".config/opencode/AGENTS.md";
+        skillsTarget = ".agents/skills";
+      };
+    };
+
+    instructions = lib.mkOption {
+      type = lib.types.nullOr location;
+      default = null;
+      description = "Instructions file shared by every enabled provider. ${locationDescription}";
+    };
+
+    skills.inputs = lib.mkOption {
+      default = { };
       type = lib.types.attrsOf (
         lib.types.submodule {
           options = {
             path = lib.mkOption {
-              type = lib.types.path;
-              description = "Skill root Nix can read at evaluation time: a path inside this flake or a store path such as a flake input.";
-            };
-            link = lib.mkOption {
-              type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
-              default = null;
-              description = "Optional live root to link to instead of path. Use for a local checkout so edits apply without a rebuild.";
+              type = location;
+              description = "Skill root. A store path is scanned at evaluation. Any other absolute path is scanned at activation and linked live.";
             };
             subdir = lib.mkOption {
               type = lib.types.str;
               default = "";
               description = "Subdirectory of path to scan.";
             };
-            mode = lib.mkOption {
-              type = lib.types.enum [
-                "symlink"
-                "store"
-              ];
-              default = "symlink";
-              description = "symlink links each skill to its live location; store copies it into the Nix store first.";
-            };
             allow = lib.mkOption {
-              type = lib.types.nullOr (
-                lib.types.either lib.types.bool (lib.types.listOf lib.types.str)
-              );
+              type = lib.types.nullOr (lib.types.either lib.types.bool (lib.types.listOf lib.types.str));
               default = null;
-              description = ''
-                Which skills to take from this input: null or true for all,
-                false for none, or a list of skill ids.
-              '';
+              description = "Which skills to take from this input: null or true for all, false for none, or a list of skill ids.";
             };
             exclude = lib.mkOption {
               type = lib.types.listOf lib.types.str;
@@ -111,23 +145,13 @@ in
           };
         }
       );
-      default = { };
-    };
-
-    targets = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [
-        ".agents/skills"
-        ".claude/skills"
-      ];
-      description = "Directories, relative to the user's home unless absolute, to link skills into.";
     };
   };
 
   config = lib.mkIf cfg.enable {
     system.activationScripts.postActivation.text = lib.mkAfter ''
-      echo "linking agent skills..."
-      su -l ${user} -c ${linkScript}
+      echo "linking agent config..."
+      su -l ${user} -c '${lib.getExe linkScript} ${linkConfig}'
     '';
   };
 }

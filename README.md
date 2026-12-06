@@ -1,103 +1,117 @@
-# agent-skills-flake
+# agents-flake
 
-Declarative agent skills for nix-darwin. Nix discovers and selects skills; activation symlinks each one into the directories agents read.
+Declarative coding agent config for nix-darwin. It links one instructions file and a set of skills into Claude Code, Codex, and OpenCode.
 
-- Inputs can be local directories or store paths (flake inputs).
-- Each input chooses `mode = "symlink"` (live, editable) or `mode = "store"` (immutable copy in the Nix store).
-- An allowlist selects skills. Omitted, everything is enabled.
-- No Home Manager, no bundle copy.
+- One option per item. A store path is linked from the store. Any other absolute path is linked live.
+- Skills come from local directories or flake inputs, with per-input allow and exclude lists.
+- No Home Manager.
 
 ## Use
 
 ```nix
 # flake.nix
-inputs.agent-skills = {
-  url = "github:bwees/agent-skills-flake";
+inputs.agents = {
+  url = "github:bwees/skills-flake";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 
 # where modules are assembled
 modules = [
   # ...
-  inputs.agent-skills.darwinModules.default
+  inputs.agents.darwinModules.default
 ];
 ```
 
 ```nix
-{ inputs, config, lib, ... }:
+{ inputs, ... }:
 {
-  programs.agent-skills = {
+  programs.agents = {
     enable = true;
 
-    inputs = {
+    providers = {
+      claude.enable = true;
+      codex.enable = true;
+      opencode.enable = true;
+    };
+
+    instructions = "/Users/me/environment/agents/AGENTS.md";
+
+    skills.inputs = {
       mine = {
-        path = ./.;
-        link = "${config.dotfiles.root}/skills";
+        path = "/Users/me/environment/skills";
         flatten = true;
       };
       matt = {
         path = inputs.mattpocock-skills;
         subdir = "skills";
         flatten = true;
-        allow = [ "tdd" "triage" "ask-matt" ];
-      };
-      golang = {
-        path = inputs.samber-golang-skills;
-        subdir = "skills";
-        flatten = true;
+        allow = [ "tdd" "triage" ];
       };
     };
   };
 }
 ```
 
-With `allow` omitted, every skill from that input is installed.
+## Live and store paths
+
+`instructions`, `providers.<name>.instructions`, and `skills.inputs.<name>.path` all take a path. The location of the path sets the behavior:
+
+| Path | Example | Behavior |
+| --- | --- | --- |
+| In the Nix store | `./AGENTS.md` in a flake, `inputs.foo` | Linked from the store. Skills are discovered and checked at evaluation. |
+| Any other absolute path | `"/Users/me/environment/AGENTS.md"` | Linked live, so edits apply without a rebuild. Skills are discovered and checked at activation. |
+
+Nix evaluates flakes purely, so it cannot read a live path. For a live skill input, the activation script does the discovery and checks. If a check fails, activation stops before it changes any links.
+
+## Providers
+
+| Provider | Instructions | Skills |
+| --- | --- | --- |
+| `claude` | `~/.claude/CLAUDE.md` | `~/.claude/skills` |
+| `codex` | `~/.codex/AGENTS.md` | `~/.agents/skills` |
+| `opencode` | `~/.config/opencode/AGENTS.md` | `~/.agents/skills` |
+
+Each enabled provider gets the instructions link and the skill links. Providers that share a skills directory share the links.
 
 ## Options
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `inputs.<name>.path` | required | Skill root Nix can read at evaluation time: a path inside the flake or a store path. |
-| `inputs.<name>.link` | `null` | Live root to link to instead of `path`. Use for a local checkout so edits apply without a rebuild. |
-| `inputs.<name>.subdir` | `""` | Subdirectory of `path` (and `link`) to scan. |
-| `inputs.<name>.mode` | `"symlink"` | `symlink` links to the source path; `store` copies the skill into the Nix store. |
-| `inputs.<name>.allow` | `null` | `null` or `true` takes every skill from the input; `false` takes none; a list takes only those ids. |
-| `inputs.<name>.exclude` | `[]` | Skill ids to leave out of that input. |
-| `inputs.<name>.flatten` | `false` | `true` uses the skill directory's basename as its id; `false` uses its path relative to the root (`engineering/tdd`). |
-| `inputs.<name>.maxDepth` | `6` | Scan depth limit. |
-| `targets` | `[ ".agents/skills" ".claude/skills" ]` | Link destinations. Relative paths resolve against the user's home; absolute paths are used as-is. |
-
-## Modes
-
-- `symlink` (default): the link points at `link` when set, otherwise `path`. A local checkout stays live; a flake input points at its store path.
-- `store`: the skill directory is copied into the Nix store, so later edits to a local source do not apply until the next rebuild.
-
-Nix evaluates flakes purely, so it cannot read an arbitrary path outside the flake. For a live local checkout, pass a flake-relative `path` for discovery and a `link` string for the real location. Remote skills come from flake inputs (`flake = false`), whose paths are already in the store.
+| `instructions` | `null` | Instructions file for every enabled provider. |
+| `providers.<name>.enable` | `false` | Link config for this provider. |
+| `providers.<name>.instructions` | `instructions` | Instructions file for this provider only. `null` links none. |
+| `providers.<name>.instructionsTarget` | see above | Instructions link path, relative to home unless absolute. |
+| `providers.<name>.skillsTarget` | see above | Skills directory, relative to home unless absolute. |
+| `skills.inputs.<name>.path` | required | Skill root. |
+| `skills.inputs.<name>.subdir` | `""` | Subdirectory of `path` to scan. |
+| `skills.inputs.<name>.allow` | `null` | `null` or `true` takes every skill; `false` takes none; a list takes only those ids. |
+| `skills.inputs.<name>.exclude` | `[]` | Skill ids to leave out. |
+| `skills.inputs.<name>.flatten` | `false` | `true` uses the skill directory's basename as its id; `false` uses its path relative to the root (`engineering/tdd`). |
+| `skills.inputs.<name>.maxDepth` | `6` | Scan depth limit. |
 
 ## Behavior
 
-- A directory containing `SKILL.md` is one skill. Discovery does not recurse inside it.
+- A directory that contains `SKILL.md` is one skill. Discovery does not go into it.
 - Hidden directories, `node_modules`, and `*.backup` are skipped.
-- Duplicate ids across or within inputs fail evaluation with both paths.
-- Unknown skill ids in `allow` / `exclude` fail evaluation, naming the input.
-- Links are recorded in `~/.local/state/agent-skills/links`; removing a skill from the selection removes its link on the next activation.
-- A real file or directory at a link target is removed, not backed up.
+- Duplicate skill ids fail, with the inputs that have them.
+- Unknown ids in `allow` or `exclude` fail, with the input name.
+- A missing instructions file or skill root fails.
+- Links are recorded in `~/.local/state/agents/links`. A link that leaves the config is removed on the next activation.
+- A real file or directory at a link path is removed, not backed up.
 
 ## Library
 
-The flake also exports `lib`:
+The flake also exports `lib` for store inputs:
 
 ```nix
 let
-  skills = inputs.agent-skills.lib;
-  discovered = skills.discoverSources {
-    mine = { path = ./. ; flatten = true; };
+  agents = inputs.agents.lib;
+  discovered = agents.discoverSources {
     matt = { path = inputs.mattpocock-skills; subdir = "skills"; allow = [ "tdd" ]; };
   };
-  selected = skills.select { inherit (discovered) catalog; };
 in
-skills.mkLinks {
-  selected = skills.materialize selected;
+agents.mkLinks {
+  selected = agents.select { inherit (discovered) catalog; };
   targets = [ ".agents/skills" ];
 }
 ```

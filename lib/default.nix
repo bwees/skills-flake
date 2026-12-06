@@ -23,7 +23,7 @@ let
         foldl'
           (inner: id:
             if inner ? ${id} then
-              throw "agent-skills: duplicate skill id '${id}' ${context}"
+              throw "agents: duplicate skill id '${id}' ${context}"
             else
               inner // { ${id} = catalog.${id}; })
           acc
@@ -65,10 +65,16 @@ let
       ""
       0;
 
-  sanitize = id: lib.replaceStrings [ "/" ] [ "-" ] id;
+  inputRoot = input:
+    let
+      subdir = input.subdir or "";
+    in
+    if subdir == "" then toString input.path else "${toString input.path}/${subdir}";
 in
 {
-  inherit discover;
+  inherit discover inputRoot;
+
+  isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" (toString path);
 
   discoverSources =
     inputs:
@@ -76,20 +82,12 @@ in
       perInput = lib.mapAttrs (
         name: input:
         let
-          subdir = input.subdir or "";
           allow = input.allow or null;
           exclude = input.exclude or [ ];
-          sourceRoot = if subdir == "" then toString input.path else "${toString input.path}/${subdir}";
-          linkRoot =
-            if input.link == null then
-              sourceRoot
-            else if subdir == "" then
-              toString input.link
-            else
-              "${toString input.link}/${subdir}";
+          root = inputRoot input;
 
           found = discover {
-            path = sourceRoot;
+            path = root;
             flatten = input.flatten or false;
             maxDepth = input.maxDepth or 6;
           };
@@ -98,26 +96,16 @@ in
           unknownAllow = filter (id: !(found ? ${id})) allowIds;
           unknownExclude = filter (id: !(found ? ${id})) exclude;
         in
-        if !(pathExists sourceRoot) then
-          throw "agent-skills: input '${name}' path does not exist: ${sourceRoot}"
+        if !(pathExists root) then
+          throw "agents: input '${name}' path does not exist: ${root}"
         else if !(allow == null || lib.isBool allow || lib.isList allow) then
-          throw "agent-skills: input '${name}' allow must be true, false, null or a list of skill ids"
+          throw "agents: input '${name}' allow must be true, false, null or a list of skill ids"
         else if unknownAllow != [ ] then
-          throw "agent-skills: input '${name}' allow names unknown skills: ${lib.concatStringsSep ", " unknownAllow}"
+          throw "agents: input '${name}' allow names unknown skills: ${lib.concatStringsSep ", " unknownAllow}"
         else if unknownExclude != [ ] then
-          throw "agent-skills: input '${name}' exclude names unknown skills: ${lib.concatStringsSep ", " unknownExclude}"
+          throw "agents: input '${name}' exclude names unknown skills: ${lib.concatStringsSep ", " unknownExclude}"
         else
-          lib.mapAttrs (
-            _id: abs:
-            let
-              relative = if abs == sourceRoot then "" else lib.removePrefix "${sourceRoot}/" abs;
-            in
-            {
-              inherit relative allow exclude;
-              link = if relative == "" then linkRoot else "${linkRoot}/${relative}";
-              path = abs;
-            }
-          ) found
+          lib.mapAttrs (_id: path: { inherit path allow exclude; }) found
       ) inputs;
 
       catalog = foldl'
@@ -125,14 +113,9 @@ in
           foldl'
             (inner: id:
               if inner ? ${id} then
-                throw "agent-skills: duplicate skill id '${id}' in inputs '${inner.${id}.input}' and '${name}'"
+                throw "agents: duplicate skill id '${id}' in inputs '${inner.${id}.input}' and '${name}'"
               else
-                inner // {
-                  ${id} = perInput.${name}.${id} // {
-                    input = name;
-                    mode = inputs.${name}.mode or "symlink";
-                  };
-                })
+                inner // { ${id} = perInput.${name}.${id} // { input = name; }; })
             acc
             (attrNames perInput.${name}))
         { }
@@ -151,24 +134,6 @@ in
       in
       allowed && !(lib.elem id entry.exclude)
     ) catalog;
-
-  materialize =
-    selected:
-    lib.mapAttrs (
-      id: entry:
-      if entry.mode == "symlink" then
-        entry // { path = entry.link; }
-      else if entry.mode == "store" then
-        entry
-        // {
-          path = builtins.path {
-            path = entry.path;
-            name = "agent-skill-${sanitize id}";
-          };
-        }
-      else
-        throw "agent-skills: skill '${id}' has invalid mode '${entry.mode}' (expected symlink or store)"
-    ) selected;
 
   mkLinks =
     { selected, targets }:
