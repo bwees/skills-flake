@@ -12,11 +12,7 @@ let
   home = config.users.users.${user}.home;
 
   discovered = skillsLib.discoverSources cfg.inputs;
-  selected = skillsLib.select {
-    inherit (discovered) catalog;
-    inputNames = lib.attrNames cfg.inputs;
-    inherit (cfg) allow exclude;
-  };
+  selected = skillsLib.select { inherit (discovered) catalog; };
   materialized = skillsLib.materialize selected;
 
   linkPath = target: if lib.hasPrefix "/" target then target else "${home}/${target}";
@@ -87,6 +83,21 @@ in
               default = "symlink";
               description = "symlink links each skill to its live location; store copies it into the Nix store first.";
             };
+            allow = lib.mkOption {
+              type = lib.types.nullOr (
+                lib.types.either lib.types.bool (lib.types.listOf lib.types.str)
+              );
+              default = null;
+              description = ''
+                Which skills to take from this input: null or true for all,
+                false for none, or a list of skill ids.
+              '';
+            };
+            exclude = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "Skill ids to leave out of this input.";
+            };
             flatten = lib.mkOption {
               type = lib.types.bool;
               default = false;
@@ -101,23 +112,6 @@ in
         }
       );
       default = { };
-    };
-
-    allow = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.attrsOf (lib.types.either lib.types.bool (lib.types.listOf lib.types.str))
-      );
-      default = null;
-      description = ''
-        Allowlist keyed by input name. true enables every skill from that input;
-        a list enables only those skill ids. null enables every input and skill.
-      '';
-    };
-
-    exclude = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-      description = "Skill ids to leave out.";
     };
 
     targets = lib.mkOption {

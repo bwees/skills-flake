@@ -39,6 +39,7 @@ modules = [
         path = inputs.mattpocock-skills;
         subdir = "skills";
         flatten = true;
+        allow = [ "tdd" "triage" "ask-matt" ];
       };
       golang = {
         path = inputs.samber-golang-skills;
@@ -46,17 +47,11 @@ modules = [
         flatten = true;
       };
     };
-
-    allow = {
-      mine = true;
-      golang = true;
-      matt = [ "tdd" "triage" "ask-matt" ];
-    };
   };
 }
 ```
 
-With `allow` omitted, every input and every discovered skill is installed.
+With `allow` omitted, every skill from that input is installed.
 
 ## Options
 
@@ -66,10 +61,10 @@ With `allow` omitted, every input and every discovered skill is installed.
 | `inputs.<name>.link` | `null` | Live root to link to instead of `path`. Use for a local checkout so edits apply without a rebuild. |
 | `inputs.<name>.subdir` | `""` | Subdirectory of `path` (and `link`) to scan. |
 | `inputs.<name>.mode` | `"symlink"` | `symlink` links to the source path; `store` copies the skill into the Nix store. |
+| `inputs.<name>.allow` | `null` | `null` or `true` takes every skill from the input; `false` takes none; a list takes only those ids. |
+| `inputs.<name>.exclude` | `[]` | Skill ids to leave out of that input. |
 | `inputs.<name>.flatten` | `false` | `true` uses the skill directory's basename as its id; `false` uses its path relative to the root (`engineering/tdd`). |
 | `inputs.<name>.maxDepth` | `6` | Scan depth limit. |
-| `allow` | `null` | Allowlist keyed by input name. `true` enables every skill from that input; a list enables only those ids. `null` enables everything. |
-| `exclude` | `[]` | Skill ids to leave out. |
 | `targets` | `[ ".agents/skills" ".claude/skills" ]` | Link destinations. Relative paths resolve against the user's home; absolute paths are used as-is. |
 
 ## Modes
@@ -84,7 +79,7 @@ Nix evaluates flakes purely, so it cannot read an arbitrary path outside the fla
 - A directory containing `SKILL.md` is one skill. Discovery does not recurse inside it.
 - Hidden directories, `node_modules`, and `*.backup` are skipped.
 - Duplicate ids across or within inputs fail evaluation with both paths.
-- Unknown input names or skill ids in `allow` / `exclude` fail evaluation.
+- Unknown skill ids in `allow` / `exclude` fail evaluation, naming the input.
 - Links are recorded in `~/.local/state/agent-skills/links`; removing a skill from the selection removes its link on the next activation.
 - A real file or directory at a link target is removed, not backed up.
 
@@ -95,11 +90,11 @@ The flake also exports `lib`:
 ```nix
 let
   skills = inputs.agent-skills.lib;
-  discovered = skills.discoverSources inputs;
-  selected = skills.select {
-    catalog = discovered.catalog;
-    allow = { mine = true; matt = [ "tdd" ]; };
+  discovered = skills.discoverSources {
+    mine = { path = ./. ; flatten = true; };
+    matt = { path = inputs.mattpocock-skills; subdir = "skills"; allow = [ "tdd" ]; };
   };
+  selected = skills.select { inherit (discovered) catalog; };
 in
 skills.mkLinks {
   selected = skills.materialize selected;

@@ -77,6 +77,8 @@ in
         name: input:
         let
           subdir = input.subdir or "";
+          allow = input.allow or null;
+          exclude = input.exclude or [ ];
           sourceRoot = if subdir == "" then toString input.path else "${toString input.path}/${subdir}";
           linkRoot =
             if input.link == null then
@@ -85,9 +87,25 @@ in
               toString input.link
             else
               "${toString input.link}/${subdir}";
+
+          found = discover {
+            path = sourceRoot;
+            flatten = input.flatten or false;
+            maxDepth = input.maxDepth or 6;
+          };
+
+          allowIds = if lib.isList allow then allow else [ ];
+          unknownAllow = filter (id: !(found ? ${id})) allowIds;
+          unknownExclude = filter (id: !(found ? ${id})) exclude;
         in
         if !(pathExists sourceRoot) then
           throw "agent-skills: input '${name}' path does not exist: ${sourceRoot}"
+        else if !(allow == null || lib.isBool allow || lib.isList allow) then
+          throw "agent-skills: input '${name}' allow must be true, false, null or a list of skill ids"
+        else if unknownAllow != [ ] then
+          throw "agent-skills: input '${name}' allow names unknown skills: ${lib.concatStringsSep ", " unknownAllow}"
+        else if unknownExclude != [ ] then
+          throw "agent-skills: input '${name}' exclude names unknown skills: ${lib.concatStringsSep ", " unknownExclude}"
         else
           lib.mapAttrs (
             _id: abs:
@@ -95,15 +113,11 @@ in
               relative = if abs == sourceRoot then "" else lib.removePrefix "${sourceRoot}/" abs;
             in
             {
-              inherit relative;
+              inherit relative allow exclude;
               link = if relative == "" then linkRoot else "${linkRoot}/${relative}";
               path = abs;
             }
-          ) (discover {
-            path = sourceRoot;
-            flatten = input.flatten or false;
-            maxDepth = input.maxDepth or 6;
-          })
+          ) found
       ) inputs;
 
       catalog = foldl'
@@ -129,46 +143,14 @@ in
     };
 
   select =
-    {
-      catalog,
-      inputNames ? lib.unique (map (entry: entry.input) (lib.attrValues catalog)),
-      allow ? null,
-      exclude ? [ ],
-    }:
-    let
-      allowMap = if allow == null then lib.genAttrs inputNames (_: true) else allow;
-      unknownInputs = filter (name: !(lib.elem name inputNames)) (attrNames allowMap);
-
-      allowedIds = lib.concatMap (
-        name:
-        let
-          value = allowMap.${name};
-        in
-        if value == true then
-          attrNames (lib.filterAttrs (_: entry: entry.input == name) catalog)
-        else if lib.isList value then
-          map
-            (id:
-              if !(catalog ? ${id}) then
-                throw "agent-skills: allow.${name} names unknown skill '${id}'"
-              else if catalog.${id}.input != name then
-                throw "agent-skills: allow.${name} names skill '${id}' from input '${catalog.${id}.input}'"
-              else
-                id)
-            value
-        else
-          throw "agent-skills: allow.${name} must be true or a list of skill ids"
-      ) (attrNames allowMap);
-
-      unknownExclude = filter (id: !(catalog ? ${id})) exclude;
-      selected = lib.subtractLists exclude (lib.unique allowedIds);
-    in
-    if unknownInputs != [ ] then
-      throw "agent-skills: allow names unknown inputs: ${lib.concatStringsSep ", " unknownInputs}"
-    else if unknownExclude != [ ] then
-      throw "agent-skills: exclude names unknown skills: ${lib.concatStringsSep ", " unknownExclude}"
-    else
-      lib.filterAttrs (id: _: lib.elem id selected) catalog;
+    { catalog }:
+    lib.filterAttrs (
+      id: entry:
+      let
+        allowed = if lib.isList entry.allow then lib.elem id entry.allow else entry.allow != false;
+      in
+      allowed && !(lib.elem id entry.exclude)
+    ) catalog;
 
   materialize =
     selected:
