@@ -1,6 +1,6 @@
 # agents-flake
 
-Declarative coding agent config for nix-darwin. It links one instructions file and a set of skills into Claude Code, Codex, and OpenCode.
+Declarative coding agent config for nix-darwin and NixOS. It links one instructions file and a set of skills into Claude Code, Codex, and OpenCode.
 
 - One option per item. A store path is linked from the store. Any other absolute path is linked live.
 - Skills come from local directories or flake inputs, with per-input allow and exclude lists.
@@ -18,9 +18,11 @@ inputs.agents = {
 # where modules are assembled
 modules = [
   # ...
-  inputs.agents.darwinModules.default
+  inputs.agents.darwinModules.default # or inputs.agents.nixosModules.default
 ];
 ```
+
+On nix-darwin, the links go to `system.primaryUser`. On NixOS, set `programs.agents.user`. The links are made on activation, on every switch and boot.
 
 ```nix
 { inputs, ... }:
@@ -77,6 +79,7 @@ Each enabled provider gets the instructions link and the skill links. Providers 
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `user` | `system.primaryUser` on nix-darwin, none on NixOS | User whose home gets the links. |
 | `instructions` | `null` | Instructions file for every enabled provider. |
 | `providers.<name>.enable` | `false` | Link config for this provider. |
 | `providers.<name>.instructions` | `instructions` | Instructions file for this provider only. `null` links none. |
